@@ -547,126 +547,136 @@ def _capture_screenshot_with_browser(browser: Browser, url: str) -> bytes:
 
 
 def _extract_scientific_dom(page: Page) -> Dict[str, Any]:
-    """
-    Injects JS to extract the structural truth of the page.
-    Finds the biggest texts, CTAs, and images, returning their exact computed styles and coordinates.
-    """
-    script = """
+    """Measure painted content in CSS pixels immediately before the screenshot."""
+    script = r"""
     () => {
-        const getComputedStyleData = (el) => {
-            const styles = window.getComputedStyle(el);
-            return {
-                fontSize: styles.fontSize,
-                fontWeight: styles.fontWeight,
-                fontFamily: styles.fontFamily,
-                color: styles.color,
-                backgroundColor: styles.backgroundColor,
-                textAlign: styles.textAlign,
-                lineHeight: styles.lineHeight,
-                borderRadius: styles.borderRadius,
-                display: styles.display
-            };
+        const width = innerWidth, height = innerHeight;
+        const elements = [], texts = [], buttons = [], images = [];
+        const groups = new Map();
+        const ignored = 'dialog,[role="dialog"],[aria-modal="true"],[aria-hidden="true"],' +
+            '[inert],[hidden],form [contenteditable], [contenteditable="true"],' +
+            '[id*="cookie-banner" i],[class*="cookie-banner" i],[id*="consent-banner" i]';
+        const semantic = 'h1,h2,h3,h4,h5,h6,p,button,a,[role="heading"],[role="button"],[role="link"]';
+        const clean = s => (s || '').replace(/\s+/g, ' ').trim().slice(0, 360);
+        const source = s => /^https?:\/\//i.test(s || '') && s.length <= 2048 ? s : null;
+        // Contrast is meaningful only on a known flat background. Stop at
+        // photographic, gradient or translucent layers instead of guessing.
+        const backdrop = el => {
+            for (let node = el; node; node = node.parentElement) {
+                const css = getComputedStyle(node);
+                if (css.backgroundImage !== 'none') return null;
+                if (css.backgroundColor !== 'rgba(0, 0, 0, 0)') return css.backgroundColor;
+            }
+            return null;
         };
+        const phrases = new WeakSet();
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+        // Keep both layout work and serialized evidence bounded on long feeds.
+        for (let count = 0; count < 4000 && elements.length < 96; count++) {
+            const el = walker.nextNode();
+            if (!el) break;
+            if (!(el instanceof HTMLElement || el instanceof SVGSVGElement)) continue;
+            if (phrases.has(el.parentElement)) {
+                phrases.add(el);
+                continue;
+            }
+            const {x, y, width: w, height: h} = el.getBoundingClientRect();
+            const left = Math.max(0, x), right = Math.min(width, x + w);
+            const top = Math.max(0, y), bottom = Math.min(height, y + h);
+            if (right - left < 6 || bottom - top < 6 || el.closest(ignored)) continue;
+            const style = getComputedStyle(el);
+            if (style.visibility !== 'visible' ||
+                !el.checkVisibility({opacityProperty:true, checkOpacity:true, contentVisibilityAuto:true})) continue;
 
-        const getRectData = (el) => {
-            const rect = el.getBoundingClientRect();
-            return {
-                x: rect.x + window.scrollX,
-                y: rect.y + window.scrollY,
-                width: rect.width,
-                height: rect.height,
-                visible: rect.width > 0 && rect.height > 0 && window.getComputedStyle(el).opacity !== "0"
-            };
-        };
-
-        // 1. Analyze typography hierarchy
-        const texts = Array.from(document.querySelectorAll('h1, h2, h3, p, span, a'))
-            .filter(el => {
-                const rect = el.getBoundingClientRect();
-                return rect.width > 0 && rect.height > 0 && el.textContent.trim().length > 0;
-            })
-            .map(el => {
-                const style = window.getComputedStyle(el);
-                const fontSizePx = parseFloat(style.fontSize);
-                return {
-                    tagName: el.tagName.toLowerCase(),
-                    text: el.textContent.trim(),
-                    fontSizePx: fontSizePx,
-                    isBold: parseInt(style.fontWeight) > 600 || style.fontWeight === 'bold',
-                    rect: getRectData(el),
-                    styles: getComputedStyleData(el)
-                };
-            })
-            // Sort by size (biggest first)
-            .sort((a, b) => b.fontSizePx - a.fontSizePx);
-
-        // 2. Identify potential CTAs/Buttons
-        const buttons = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"]'))
-            .filter(el => {
-                const rect = el.getBoundingClientRect();
-                const style = window.getComputedStyle(el);
-                // Buttons generally have background colors different from transparent, and some padding
-                return rect.width > 20 && rect.height > 10 && 
-                       el.textContent.trim().length > 0 &&
-                       style.display !== 'none' &&
-                       style.opacity !== '0';
-            })
-            .map(el => {
-                const text = el.textContent.trim() || el.value || '';
-                return {
-                    tagName: el.tagName.toLowerCase(),
-                    text: text,
-                    rect: getRectData(el),
-                    styles: getComputedStyleData(el),
-                    href: el.href || null
-                };
+            // Sample hit targets inside the viewport intersection. A covered
+            // carousel slide may have a perfectly valid bounding rectangle.
+            const painted = [0.5, 0.2, 0.8].some(f => {
+                const px = left + (right - left) * f;
+                const py = top + (bottom - top) * 0.5;
+                const hit = document.elementFromPoint(px, py);
+                return hit && (el.contains(hit) || (style.pointerEvents === 'none' && hit.contains(el)));
             });
+            if (!painted) continue;
 
-        // 3. Identify main images
-        const images = Array.from(document.querySelectorAll('img, svg'))
-            .filter(el => {
-                const rect = el.getBoundingClientRect();
-                return rect.width > 50 && rect.height > 50; // Ignore tiny icons initially
-            })
-            .map(el => {
-                return {
-                    tagName: el.tagName.toLowerCase(),
-                    src: el.src || null,
-                    alt: el.alt || null,
-                    rect: getRectData(el),
-                    area: getRectData(el).width * getRectData(el).height
-                };
-            })
-            .sort((a, b) => b.area - a.area); // Largest first
+            const tagName = el.tagName.toLowerCase();
+            const region = el.closest('main,article,section,header,footer,aside,nav');
+            const parent = el.closest('section,article,main');
+            if (parent && !groups.has(parent)) groups.set(parent, groups.size + 1);
+            const rect = {x, y, width:w, height:h, visible:true};
+            const styles = {
+                fontSize:style.fontSize, fontWeight:style.fontWeight, fontFamily:style.fontFamily.slice(0, 160),
+                color:style.color, backgroundColor:style.backgroundColor, textAlign:style.textAlign,
+                lineHeight:style.lineHeight, borderRadius:style.borderRadius, display:style.display
+            };
+            const measurement = {
+                x, y, width:w, height:h, visibleFraction:((right-left)*(bottom-top))/(w*h),
+                region:el.closest('nav,[role="navigation"]') ? 'nav' : region?.localName || 'body',
+                group:groups.get(parent) || 0,
+                fontSize:parseFloat(style.fontSize), fontWeight:parseFloat(style.fontWeight),
+                color:style.color, backgroundColor:backdrop(el)
+            };
+            const media = el.matches('img,svg,video,canvas');
+            const background = style.backgroundImage.match(/url\("([^"]+)"\)/);
+            if ((media || background) && w >= 50 && h >= 50 &&
+                (tagName !== 'img' || el.naturalWidth > 0)) {
+                const src = source(el.currentSrc || el.poster || background?.[1]);
+                const alt = clean(el.alt || el.getAttribute('aria-label'));
+                elements.push({...measurement, role:'img', src, alt, text:''});
+                images.push({tagName, src, alt, rect, area:w*h});
+            }
+            if (media || elements.length >= 96) continue;
 
-        // Helper: Is element in the hero section? (Top 800px)
-        const inHero = (rect) => rect.y < 800 && rect.visible;
-
+            const submit = el.matches('input[type="submit"]');
+            const action = submit || el.matches('button,[role="button"]');
+            const heading = el.matches('[role="heading"]');
+            // Preserve a multi-span headline as one phrase. Also recognize
+            // prominent plain divs and spans in component-based sites.
+            if (!action && !heading && !el.matches('h1,h2,h3,h4,h5,h6,p') &&
+                el.parentElement?.closest(semantic)) continue;
+            // Component libraries often split one headline into separately
+            // styled words. Group inline fragments without merging controls,
+            // separate cards or a supporting paragraph into the headline.
+            const phrase = tagName === 'div' && measurement.fontSize >= 26 &&
+                el.childElementCount > 0 && el.childElementCount <= 24 &&
+                Array.from(el.children).every(child =>
+                    child.matches('span,b,strong,em,i,br,mark') &&
+                    !child.matches(semantic) && !child.querySelector(semantic) &&
+                    (child.matches('br') || parseFloat(getComputedStyle(child).fontSize) >= measurement.fontSize * .8));
+            if (!phrase && !submit && !el.matches(semantic) &&
+                (!el.matches('span,div,strong,small,li,label,blockquote,figcaption') ||
+                 !Array.from(el.childNodes).some(n => n.nodeType === 3 && n.nodeValue.trim()))) continue;
+            if (el.matches('a') && el.querySelector('h1,h2,h3,p,[role="heading"]')) continue;
+            const text = clean(submit ? el.value : el.innerText);
+            if (!text || measurement.fontSize < 6) continue;
+            if (phrase) phrases.add(el);
+            const role = action ? 'button' : heading ? (el.getAttribute('aria-level') === '1' ? 'h1' : 'h2')
+                : el.matches('[role="link"]') ? 'a' : tagName;
+            const removed = !!el.closest('s,del') || style.textDecorationLine.includes('line-through');
+            elements.push({...measurement, role, text, removed, src:null, alt:''});
+            const entry = {tagName, text, rect, styles};
+            if (action || role === 'a') buttons.push({...entry, href:source(el.href)});
+            if (!action) texts.push({...entry, fontSizePx:measurement.fontSize, isBold:measurement.fontWeight > 600});
+        }
+        // Keep the original result shape for consumers of stored DOM summaries.
+        texts.sort((a,b) => b.fontSizePx - a.fontSizePx);
+        images.sort((a,b) => b.area - a.area);
+        const primary = texts.find(t => /^h[12]$/.test(t.tagName)) || texts[0];
         return {
-            pageWidth: document.documentElement.scrollWidth,
-            pageHeight: document.documentElement.scrollHeight,
-            viewportWidth: window.innerWidth,
-            viewportHeight: window.innerHeight,
-            hierarchy: {
-                primary_headline: texts.find(t => inHero(t.rect) && t.tagName.match(/h1|h2/i)) || texts[0],
-                secondary_headlines: texts.filter(t => inHero(t.rect) && t.fontSizePx > 18).slice(1, 4),
+            viewport:{width, height, elements},
+            pageWidth:document.documentElement.scrollWidth,
+            pageHeight:document.documentElement.scrollHeight,
+            viewportWidth:width, viewportHeight:height,
+            hierarchy:{
+                primary_headline:primary,
+                secondary_headlines:texts.filter(t => t !== primary && t.fontSizePx > 18).slice(0,3)
             },
-            interaction: {
-                ctas: buttons.filter(b => inHero(b.rect)).slice(0, 5)
-            },
-            media: {
-                hero_images: images.filter(i => inHero(i.rect)).slice(0, 3)
-            },
-            raw_top_texts: texts.slice(0, 10)
+            interaction:{ctas:buttons.slice(0,5)},
+            media:{hero_images:images.slice(0,3)},
+            raw_top_texts:texts.slice(0,10)
         };
     }
     """
     try:
-        # Wrap evaluation in a race with a timeout
-        logger.info("🧬 Extracting scientific DOM boundaries...")
-        # Note: Playwright's evaluate is synchronous but respects the page timeout
-        # However, for safety we can wrap the script to return early if it bogs down
-        # For now, evaluate with a reasonably guarded try/except block.
         return page.evaluate(script)
     except PlaywrightTimeoutError:
         logger.warning("🧬 Scientific DOM extraction TIMED OUT. Page might be too complex. Proceeding with empty DOM struct.")

@@ -42,7 +42,7 @@ class CacheConfig:
 # CACHE KEY GENERATION
 # =============================================================================
 
-def generate_cache_key(url: str, prefix: str = CacheConfig.PREVIEW_PREFIX, version: str = "v1") -> str:
+def generate_cache_key(url: str, prefix: str = CacheConfig.PREVIEW_PREFIX, version: str = "v2-viewport") -> str:
     """
     Generate a deterministic cache key for a URL.
     

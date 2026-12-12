@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
 from backend.services.preview.assets.focal import crop_focus
+from backend.services.preview.extraction.viewport import image_box as _image_box
 from backend.services.preview.assets.logo import (
     apply_contrast_fix_to_spec,
     logo_is_usable,
@@ -24,9 +25,8 @@ from backend.services.preview.stages import (
 
 logger = logging.getLogger(__name__)
 
-# Only these layouts consume a side/top visual panel. Forcing a visual on any
-# other layout reserves a panel the renderer never fills.
-PANEL_LAYOUTS = ("split", "product")
+# A profile uses the crop for an avatar instead of a separate panel.
+VISUAL_LAYOUTS = ("split", "product", "profile")
 
 DEFAULT_COMPOSITION: Dict[str, Any] = {
     "layout": "typographic",
@@ -162,7 +162,7 @@ def apply_card_preferences(
     layout = prefs.get("preview_layout")
     if layout and layout != "auto":
         composition["layout"] = layout
-        composition["use_visual"] = layout in PANEL_LAYOUTS
+        composition["use_visual"] = layout in VISUAL_LAYOUTS
         changed.append(f"layout={layout}")
 
     panel = prefs.get("preview_panel")
@@ -177,10 +177,37 @@ def apply_card_preferences(
     return composition, changed
 
 
+def _direct_from_viewport(composition: dict, capture: CaptureResult, reasoning: ReasoningResult) -> None:
+    """Use the page's visual hierarchy before explicit customer direction."""
+    data = capture.dom_data or {}
+    reading = data.get("viewport_intent")
+    viewport = data.get("viewport")
+    if not isinstance(reading, dict) or not isinstance(viewport, dict):
+        return
+    confidence = reading.get("confidence")
+    if not isinstance(confidence, (float, int)) or not 0.65 <= confidence <= 1:
+        return
+    intent = (reasoning.blueprint or {}).get("template_type") or reading.get("intent")
+    composition["page_intent"] = intent
+    focus = _image_box(viewport, reading.get("image") or {})
+    if composition.pop("suppress_viewport_image", False):
+        return
+    if focus and capture.has_screenshot:
+        layout = {"product": "product", "profile": "profile"}.get(intent, "split")
+        composition.update(
+            layout=layout, use_visual=True, visual_source="screenshot",
+            visual_focus=focus, measured_subject=True,
+            image_first=focus["x"] + focus["width"] / 2 < 0.5,
+        )
+    elif intent in ("article", "documentation") and not composition.get("use_visual"):
+        composition["layout"] = "editorial"
+
+
 def resolve_visual(
     state: PipelineState,
     capture: CaptureResult,
     composition: Dict[str, Any],
+    colors: Optional[Dict[str, str]] = None,
 ) -> Optional[str]:
     """The hero crop, if the director asked for one and it survives QA.
 
@@ -203,6 +230,13 @@ def resolve_visual(
     focus = composition.get("visual_focus")
     result = crop_focus(capture.screenshot_bytes, focus)
     if result.accepted:
+        if result.accent and colors is not None and composition.get("measured_subject"):
+            from backend.services.premium_card_renderer import _contrast
+
+            panel = _panel_hex(colors, composition.get("panel_color_role", "primary"))
+            current = colors.get("accent_color")
+            if (not current or _contrast(current, panel) < 3) and _contrast(result.accent, panel) >= 3:
+                colors["accent_color"] = result.accent
         state.trace.degrade(
             Degradation.COMPOSITION_FOCAL_CROP_OK, Stage.COMPOSITION,
             detail=result.reason,
@@ -228,18 +262,29 @@ def build_spec(
     state.update_progress(0.72, "Composing the card…")
 
     composition = {**DEFAULT_COMPOSITION, **(reasoning.composition or {})}
+    _direct_from_viewport(composition, capture, reasoning)
     composition = _apply_customer_overrides(composition, state)
 
     colors = dict(brand.colors or {})
+    if composition.get("page_intent") and not colors:
+        colors.update((capture.dom_data.get("viewport_intent") or {}).get("palette") or {})
     blueprint_colors = reasoning.blueprint or {}
     for key in ("primary_color", "secondary_color", "accent_color"):
         if not colors.get(key) and blueprint_colors.get(key):
             colors[key] = blueprint_colors[key]
 
-    visual_uri = resolve_visual(state, capture, composition)
+    # Preserve the customer's palette and the art director's choices. When
+    # only DOM colours exist, the button often matches the panel almost exactly.
+    allow_subject_accent = not brand.colors and not blueprint_colors.get("accent_color")
+    visual_uri = resolve_visual(state, capture, composition, colors if allow_subject_accent else None)
     if composition.get("use_visual") and not visual_uri:
         composition["use_visual"] = False
         composition["visual_source"] = "none"
+        if composition.pop("measured_subject", False):
+            composition["layout"] = (
+                "editorial" if composition.get("page_intent") in ("article", "documentation")
+                else "typographic"
+            )
 
     composition, logo_uri = fit_logo(
         composition, colors, brand.logo_data_uri, trace=state.trace,
@@ -266,6 +311,11 @@ def build_spec(
     )
     state.trace.template_selected = composition.get("layout")
     state.trace.template_rationale = (reasoning.blueprint or {}).get("layout_reasoning")
+    if composition.get("page_intent"):
+        reason = state.trace.template_rationale or f"Viewport suggests {composition['page_intent']}."
+        measured = visual_uri and composition.get("measured_subject")
+        assets = "a measured image crop" if measured else "the available brand assets"
+        state.trace.template_rationale = f"{reason} Selected {composition['layout']} with {assets}."
     state.trace.degrade(
         Degradation.COMPOSITION_OK, Stage.COMPOSITION,
         detail=f"layout={composition.get('layout')} visual={bool(visual_uri)} logo={bool(logo_uri)}",

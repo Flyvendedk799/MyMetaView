@@ -16,6 +16,7 @@ same card, and that dict is what this stage exists to delete.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any, Dict, Optional
 
@@ -43,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 # Bumped whenever the prompt changes, so a prompt edit misses cache instead of
 # serving output authored by the previous prompt.
-PROMPT_VERSION = "single-pass-v4-grounded-facts"
+PROMPT_VERSION = "single-pass-v5-viewport"
 
 
 def run_reasoning(
@@ -56,9 +57,17 @@ def run_reasoning(
     state.trace.open_stage(Stage.REASONING)
     try:
         from backend.services.preview.extraction.page_facts import extract_page_facts, grounded_copy
+        from backend.services.preview.extraction.viewport import infer_viewport
+        from backend.services.preview.reasoning.message import align_facts, reconcile
+
         facts = extract_page_facts(capture.html, state.url)
+        signal = infer_viewport((capture.dom_data or {}).get("viewport"))
+        if signal:
+            capture.dom_data["viewport_intent"] = signal
+            facts = align_facts(facts, signal)
         state.shared["page_facts"] = facts
-        return grounded_copy(_run(state, capture, classification), facts)
+        result = grounded_copy(_run(state, capture, classification), facts)
+        return reconcile(result, facts)
     finally:
         state.trace.close_stage()
 
@@ -80,7 +89,7 @@ def _run(
     fingerprint = reasoning_fingerprint(
         url=state.url,
         title=_page_title(capture),
-        text=(capture.html or "")[:20000],
+        text=json.dumps([state.url, state.shared.get("page_facts")], sort_keys=True),
         screenshot_phash=screenshot_phash(capture.screenshot_bytes),
         model=spec.model,
         prompt_version=PROMPT_VERSION,
