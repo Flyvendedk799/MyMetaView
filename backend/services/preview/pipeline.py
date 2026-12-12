@@ -369,6 +369,7 @@ def _strengthen(
         composition = dict(reasoning.composition)
         composition["layout"] = "typographic"
         composition["use_visual"] = False
+        composition["suppress_viewport_image"] = True
         reasoning.composition = composition
 
     return reasoning
@@ -435,6 +436,7 @@ def _assemble(
         "final_decision": verdict.decision if verdict else "unknown",
         "retry_attempts_used": trace.retry_count,
         "pixel_score": scores.to_dict() if scores else {},
+        "viewport_evidence": (capture.dom_data or {}).get("viewport_intent", {}).get("evidence", {}),
         "stage_ms": {t.name: t.duration_ms for t in trace.stage_timings},
         "ai_cost_usd": round(trace.ai_cost_usd, 6),
         "ai_calls": trace.ai_call_count,
@@ -442,6 +444,8 @@ def _assemble(
     }
 
     blueprint = dict(reasoning.blueprint or {})
+    if trace.template_rationale and spec and not spec.minimal:
+        blueprint["layout_reasoning"] = trace.template_rationale
     blueprint.setdefault("template_type", classification.category or "article")
     for key, value in (spec.colors if spec else {}).items():
         blueprint.setdefault(key, value)
@@ -469,8 +473,8 @@ def _assemble(
         "variants": list(reasoning.variants),
         "render_spec": dict(render.render_spec),
         "rendered_layout": render.rendered_layout,
-        "ui_elements": {},
-        "dom_data": dict(capture.dom_data or {}),
+        "ui_elements": dict(state.shared.get("page_facts", {}).get("viewport", {})),
+        "dom_data": {k: v for k, v in (capture.dom_data or {}).items() if k != "viewport"},
     }
 
 

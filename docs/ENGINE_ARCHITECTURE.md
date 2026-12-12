@@ -289,3 +289,41 @@ wordmark rather than failing.
 - **A stock value is not a choice.** New defaults belong in
   `branding.STOCK_PALETTE` / `STOCK_FONTS`, or an untouched account gets
   MetaView's look presented as its own.
+
+## How the viewport drives a card
+
+The local Chromium capture measures up to 96 visible elements immediately
+before taking the screenshot. Geometry is in CSS pixels. The viewport width
+and height convert a subject rectangle to fractions of the screenshot, so a
+high device pixel ratio does not move the crop. Remote image and HTML-only
+providers can omit measurements. In that case the existing vision, structured
+data and metadata paths still work.
+
+`extraction/viewport.py` ranks candidate headlines using relative font scale,
+heading semantics, weight, vertical position, contrast and character diversity.
+Visibility discounts a clipped candidate. A close second reduces confidence.
+The 0.65 threshold is a heuristic for choosing the dominant headline. It
+does not measure factual accuracy, click-through rate or the probability of
+a particular user intention. The inferred purpose relies on action and topic
+phrases, with limited language coverage.
+
+`reasoning/message.py` checks the measured subject against structured facts
+before the model reads them. It keeps matching product, article, event and
+profile details separate from unrelated recommendations. The template lane
+uses the same evidence without calling a model. Explicit customer layout
+settings take precedence over automatic composition.
+
+For a generated result, compare `ui_elements` with
+`quality_scores.debug.viewport_evidence`. The latter records the winning
+role, weighted contributions, visibility and lead over the next distinct
+candidate. The pixel quality gate separately measures the rendered image.
+The full list of measured nodes stays local to the capture and composition
+stages.
+
+Run `python -m pytest -q backend/tests/test_viewport*.py` with Playwright
+Chromium installed. The offline journey holds site metadata constant across
+a print, an article and a kayak tour. It checks the headline, supporting
+line, action, rendered layout, dimensions and retention of the print's
+distinctive colour. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to an installed
+Chromium binary if needed. Check for skipped browser tests before reporting
+coverage.

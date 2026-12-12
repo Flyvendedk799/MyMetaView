@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -24,9 +25,8 @@ from backend.services.preview.stages import (
 
 logger = logging.getLogger(__name__)
 
-# Only these layouts consume a side/top visual panel. Forcing a visual on any
-# other layout reserves a panel the renderer never fills.
-PANEL_LAYOUTS = ("split", "product")
+# A profile uses the crop for an avatar instead of a separate panel.
+VISUAL_LAYOUTS = ("split", "product", "profile")
 
 DEFAULT_COMPOSITION: Dict[str, Any] = {
     "layout": "typographic",
@@ -162,7 +162,7 @@ def apply_card_preferences(
     layout = prefs.get("preview_layout")
     if layout and layout != "auto":
         composition["layout"] = layout
-        composition["use_visual"] = layout in PANEL_LAYOUTS
+        composition["use_visual"] = layout in VISUAL_LAYOUTS
         changed.append(f"layout={layout}")
 
     panel = prefs.get("preview_panel")
@@ -175,6 +175,62 @@ def apply_card_preferences(
         composition["accent_moment"] = accent
         changed.append(f"accent={accent}")
     return composition, changed
+
+
+def _image_box(viewport: dict, image: dict) -> Optional[dict]:
+    """Clip CSS coordinates before converting to scale-independent fractions."""
+    try:
+        w, h = float(viewport["width"]), float(viewport["height"])
+        x, y, iw, ih = (float(image[k]) for k in ("x", "y", "width", "height"))
+    except (TypeError, KeyError, ValueError, OverflowError):
+        return None
+    if not all(map(math.isfinite, (w, h, x, y, iw, ih))) or min(w, h, iw, ih) <= 0:
+        return None
+    left, top = max(x, 0), max(y, 0)
+    width, height = min(w, x + iw) - left, min(h, y + ih) - top
+    # Avoid slivers, banners and partially scrolled subjects.
+    if min(width, height) < 100 or width * height < 0.55 * iw * ih:
+        return None
+    if not 0.35 <= width / height <= 3.5:
+        return None
+    # A full-bleed background often has the headline and controls painted
+    # over it. Never repeat those pixels alongside the same headline.
+    for el in viewport.get("elements") or []:
+        if not isinstance(el, dict) or not el.get("text") or el.get("role") in ("img", "image"):
+            continue
+        try:
+            ex, ey, ew, eh = (float(el[k]) for k in ("x", "y", "width", "height"))
+        except (TypeError, KeyError, ValueError, OverflowError):
+            continue
+        if left <= ex + ew / 2 <= left + width and top <= ey + eh / 2 <= top + height:
+            return None
+    return {"x": left / w, "y": top / h, "width": width / w, "height": height / h}
+
+
+def _direct_from_viewport(composition: dict, capture: CaptureResult, reasoning: ReasoningResult) -> None:
+    """Use the page's visual hierarchy before explicit customer direction."""
+    data = capture.dom_data or {}
+    reading = data.get("viewport_intent")
+    viewport = data.get("viewport")
+    if not isinstance(reading, dict) or not isinstance(viewport, dict):
+        return
+    confidence = reading.get("confidence")
+    if not isinstance(confidence, (float, int)) or not 0.65 <= confidence <= 1:
+        return
+    intent = (reasoning.blueprint or {}).get("template_type") or reading.get("intent")
+    composition["page_intent"] = intent
+    focus = _image_box(viewport, reading.get("image") or {})
+    if composition.pop("suppress_viewport_image", False):
+        return
+    if focus and capture.has_screenshot:
+        layout = {"product": "product", "profile": "profile"}.get(intent, "split")
+        composition.update(
+            layout=layout, use_visual=True, visual_source="screenshot",
+            visual_focus=focus, measured_subject=True,
+            image_first=focus["x"] + focus["width"] / 2 < 0.5,
+        )
+    elif intent in ("article", "documentation") and not composition.get("use_visual"):
+        composition["layout"] = "editorial"
 
 
 def resolve_visual(
@@ -228,9 +284,12 @@ def build_spec(
     state.update_progress(0.72, "Composing the card…")
 
     composition = {**DEFAULT_COMPOSITION, **(reasoning.composition or {})}
+    _direct_from_viewport(composition, capture, reasoning)
     composition = _apply_customer_overrides(composition, state)
 
     colors = dict(brand.colors or {})
+    if composition.get("page_intent") and not colors:
+        colors.update((capture.dom_data.get("viewport_intent") or {}).get("palette") or {})
     blueprint_colors = reasoning.blueprint or {}
     for key in ("primary_color", "secondary_color", "accent_color"):
         if not colors.get(key) and blueprint_colors.get(key):
@@ -240,6 +299,11 @@ def build_spec(
     if composition.get("use_visual") and not visual_uri:
         composition["use_visual"] = False
         composition["visual_source"] = "none"
+        if composition.pop("measured_subject", False):
+            composition["layout"] = (
+                "editorial" if composition.get("page_intent") in ("article", "documentation")
+                else "typographic"
+            )
 
     composition, logo_uri = fit_logo(
         composition, colors, brand.logo_data_uri, trace=state.trace,
@@ -266,6 +330,11 @@ def build_spec(
     )
     state.trace.template_selected = composition.get("layout")
     state.trace.template_rationale = (reasoning.blueprint or {}).get("layout_reasoning")
+    if composition.get("page_intent"):
+        reason = state.trace.template_rationale or f"Viewport suggests {composition['page_intent']}."
+        measured = visual_uri and composition.get("measured_subject")
+        assets = "a measured image crop" if measured else "the available brand assets"
+        state.trace.template_rationale = f"{reason} Selected {composition['layout']} with {assets}."
     state.trace.degrade(
         Degradation.COMPOSITION_OK, Stage.COMPOSITION,
         detail=f"layout={composition.get('layout')} visual={bool(visual_uri)} logo={bool(logo_uri)}",

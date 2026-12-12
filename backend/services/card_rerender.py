@@ -87,9 +87,8 @@ def apply_direction(
 
     if layout and layout in DIRECTABLE_LAYOUTS:
         composition["layout"] = layout
-        # Only the panel layouts consume a visual. Asking for one elsewhere
-        # would reserve a panel the renderer never fills.
-        composition["use_visual"] = layout in ("split", "product")
+        # A profile reuses the saved crop as its avatar.
+        composition["use_visual"] = layout in ("split", "product", "profile")
     if panel and panel in DIRECTABLE_PANELS:
         composition["panel_color_role"] = panel
     if accent and accent in DIRECTABLE_ACCENTS:

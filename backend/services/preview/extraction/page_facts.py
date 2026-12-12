@@ -70,6 +70,8 @@ def grounded_copy(result, facts):
     Human editorial evaluation still covers semantic claims.
     """
     evidence = facts['visible_text'] + ' ' + json.dumps(facts['fields'], ensure_ascii=False)
+    viewport = facts.get("viewport", {})
+    evidence += " " + " ".join(viewport.get(k) or "" for k in ("headline", "description", "cta", "price"))
     numbers = set(re.findall(r'\d+(?:[.,]\d+)*', evidence))
     def supported(text): return set(re.findall(r'\d+(?:[.,]\d+)*', text or '')) <= numbers
     if not supported(result.title): result.title = facts['title'] or result.title

@@ -286,9 +286,26 @@ def _mix(hex_a: str, hex_b: str, t: float) -> str:
     return f"#{r:02x}{g:02x}{bl:02x}"
 
 
+def _contrast(a: str, b: str) -> float:
+    low, high = sorted((_luminance(a), _luminance(b)))
+    return (high + .05) / (low + .05)
+
+
 def _text_on(bg_hex: str) -> str:
-    """Legible text color for a given panel: near-white or near-ink."""
-    return "#FBFBF9" if _luminance(bg_hex) < 0.45 else "#0B1F18"
+    """Keep the brand neutrals when they meet normal text contrast."""
+    for color in ("#FBFBF9", "#0B1F18", "#FFFFFF", "#000000"):
+        if _contrast(color, bg_hex) >= 4.5:
+            return color
+    return "#000000"
+
+
+def _legible_tint(color: str, panel: str, ink: str) -> str:
+    """Move secondary copy toward the headline ink only as far as needed."""
+    for step in range(10):
+        candidate = _mix(color, ink, step / 10)
+        if _contrast(candidate, panel) >= 4.5:
+            return candidate
+    return ink
 
 
 def _panel_color(colors: Dict[str, str], role: str) -> str:
@@ -407,9 +424,11 @@ ${font_head}
   .text {
     position:relative; width:${text_col_w}; height:${text_col_h}; flex:${text_flex};
     padding:${pad_y}px ${pad_x}px; display:flex; flex-direction:column;
-    justify-content:space-between; gap:${pad_y}px;
+    justify-content:space-between; gap:16px; min-height:0; min-width:0;
+    overflow-wrap:anywhere;
     direction:${text_dir}; text-align:${text_align};
   }
+  .text > * { flex-shrink:0; }
   .top { display:flex; align-items:center; justify-content:space-between; gap:24px; }
   .eyebrow {
     font-family:'IBM Plex Mono', 'Noto Sans Mono', monospace; font-weight:500; font-size:${eyebrow_sz}px;
@@ -427,7 +446,7 @@ ${font_head}
     font-family:${display_font}; font-weight:600; font-size:22px;
     letter-spacing:-0.01em; color:${ink};
   }
-  .headline-wrap { display:flex; flex-direction:column; gap:${gap}px; }
+  .headline-wrap { min-width:0; display:flex; flex-direction:column; gap:${gap}px; }
   .headline {
     font-family:${headline_font}; font-weight:600;
     font-size:${hsize}px; line-height:1.05; letter-spacing:${headline_tracking};
@@ -459,6 +478,10 @@ ${font_head}
        mark. Over-sized + clipped so the blurred edges never show the panel. */
     filter:blur(24px); transform:scale(1.03);
   }
+  .visual-framed .visual-solo {
+    object-fit:contain; inset:5%; width:90%; height:90%;
+    filter:drop-shadow(0 10px 24px rgba(0,0,0,.18));
+  }
   .visual-scrim { position:absolute; inset:0; background:${scrim}; }
   .visual-logo {
     position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
@@ -474,7 +497,7 @@ ${font_head}
   }
   .stat-label {
     font-family:'IBM Plex Mono', 'Noto Sans Mono', monospace; font-size:${eyebrow_sz}px; font-weight:500;
-    letter-spacing:0.12em; text-transform:uppercase; color:${accent};
+    letter-spacing:0.12em; text-transform:uppercase; color:${accent_ink};
     max-width:24ch;
   }
   .stat-headline {
@@ -494,7 +517,7 @@ ${font_head}
   .rule { width:100%; height:1px; background:${hline}; }
   .kicker {
     font-family:'IBM Plex Mono', 'Noto Sans Mono', monospace; font-weight:600; font-size:${eyebrow_sz}px;
-    letter-spacing:0.16em; text-transform:uppercase; color:${accent};
+    letter-spacing:0.16em; text-transform:uppercase; color:${accent_ink};
   }
   .deck { font-size:${sub_sz}px; line-height:1.45; color:${dim}; max-width:44ch; }
 
@@ -520,6 +543,7 @@ def _visual_panel(
     visual_data_uri: str,
     logo_data_uri: Optional[str],
     blurred: bool,
+    framed: bool = False,
 ) -> str:
     """The imagery panel.
 
@@ -527,6 +551,14 @@ def _visual_panel(
     logo centred on top — right when the point is the brand, wrong when the
     point is the thing itself. Product shots and avatars render clean.
     """
+    if framed:
+        return (
+            '<div class="visual visual-framed">'
+            f'<img class="visual-bg" src="{_esc(visual_data_uri)}" alt="" />'
+            '<div class="visual-scrim"></div>'
+            f'<img class="visual-solo" src="{_esc(visual_data_uri)}" alt="" />'
+            '</div>'
+        )
     if blurred and logo_data_uri:
         return (
             '<div class="visual">'
@@ -560,6 +592,9 @@ def _build_html(
     size: CardSize = DEFAULT_SIZE,
     logo_plate: Optional[str] = None,
     font_family: Optional[str] = None,
+    image_first: bool = False,
+    measured_subject: bool = False,
+    page_intent: Optional[str] = None,
 ) -> str:
     # Columns only work when there is width to divide. On square and portrait
     # cards the visual stacks above the text instead.
@@ -606,7 +641,7 @@ def _build_html(
         bool(_b) and len(_b) <= 22 and len(_b.split()) <= 3
         and _b not in _t and _t not in _b
     )
-    if is_split:
+    if is_split and not measured_subject:
         logo_html = ""
     elif logo_data_uri:
         logo_img = f'<img class="logo" src="{logo_data_uri}" alt="" />'
@@ -629,7 +664,8 @@ def _build_html(
         visual_html = _visual_panel(
             visual_data_uri=visual_data_uri,
             logo_data_uri=logo_data_uri,
-            blurred=layout == "split",
+            blurred=layout == "split" and not measured_subject,
+            framed=measured_subject,
         )
 
     top_html = (
@@ -665,10 +701,10 @@ def _build_html(
             f'{subtitle_html}'
             '</div></div>'
         )
-    elif layout == "editorial":
+    elif layout == "editorial" or (layout == "split" and page_intent in ("article", "documentation")):
         # The kicker carries the topic; the URL already sits in the eyebrow, so
         # repeating the domain here would just be noise.
-        kicker = _clean(proof, 40) or _clean(brand_name, 40)
+        kicker = _clean(proof, 40) or (_clean(brand_name, 40) if not logo_html else "")
         middle = (
             '<div class="headline-wrap">'
             + (f'<div class="kicker">{_esc(kicker)}</div>' if kicker else "")
@@ -677,7 +713,9 @@ def _build_html(
             + (f'<div class="deck">{_esc(subtitle)}</div>' if subtitle else "")
             + '</div>'
         )
-    elif layout == "product":
+    elif layout == "product" or (
+        cta_text and page_intent in ("product", "event", "booking", "signup", "pricing", "contact")
+    ):
         chip = _clean(cta_text, 28) or _clean(proof, 28)
         middle = (
             '<div class="headline-wrap">'
@@ -697,8 +735,8 @@ def _build_html(
         )
 
     text_html = f'<div class="text">{top_html}{middle}{footer_html}</div>'
-    # Stacked cards lead with the image; wide cards read text-first, left to right.
-    body_html = (visual_html + text_html) if stacked else (text_html + visual_html)
+    # On a wide card keep the subject on the same side as the page.
+    body_html = (visual_html + text_html) if stacked or image_first else (text_html + visual_html)
 
     # The corner accent is the one variable "signal". When the director asks for
     # a "bar", the headline rule carries the accent alone (cleanest). A "shape"
@@ -733,7 +771,8 @@ def _build_html(
         ink=ink,
         accent=accent,
         on_accent=_text_on(accent),      # legible text inside an accent chip
-        dim=_mix(ink, panel, 0.42),      # muted on-panel text
+        dim=_legible_tint(_mix(ink, panel, 0.42), panel, ink),
+        accent_ink=_legible_tint(accent, panel, ink),
         hline=_mix(ink, panel, 0.80),    # faint hairline
         scrim=scrim,                     # panel-tinted dim over the hero photo
 
@@ -870,6 +909,9 @@ def render_premium_card_detailed(
 
     doc = _build_html(
         logo_plate=composition.get("logo_plate"),
+        image_first=bool(composition.get("image_first")),
+        measured_subject=bool(composition.get("measured_subject")),
+        page_intent=composition.get("page_intent"),
         title=title_c,
         subtitle=subtitle_c,
         url_label=_url_label(url),
@@ -937,6 +979,49 @@ def _rasterize(doc: str, size: CardSize = DEFAULT_SIZE) -> bytes:
     raise RuntimeError("premium card render timed out after 60s")
 
 
+# Measure using the actual glyphs and panel dimensions. Keep subjects intact
+# when the target aspect ratio would discard more than a quarter of the crop.
+_FIT_CARD = """
+() => {
+    const frame = document.querySelector(".visual-framed");
+    if (frame) {
+        const image = frame.querySelector(".visual-solo");
+        const ratio = image.naturalWidth / image.naturalHeight;
+        const panel = frame.clientWidth / frame.clientHeight;
+        if (Math.min(ratio / panel, panel / ratio) >= .75) {
+            frame.classList.remove("visual-framed");
+            frame.querySelector(".visual-bg").remove();
+            frame.querySelector(".visual-scrim").remove();
+        }
+    }
+
+    const text = document.querySelector(".text");
+    const headline = text.querySelector(".headline");
+    const wrap = text.querySelector(".headline-wrap");
+    const supporting = text.querySelector(".subtitle,.deck");
+    const crowded = () => text.scrollHeight > text.clientHeight ||
+                          text.scrollWidth > text.clientWidth;
+    if (!crowded()) return;
+    text.style.padding = "40px 48px";
+    wrap.style.gap = "14px";
+    if (supporting) supporting.style.maxWidth = "100%";
+    const shrink = (el, floor) => {
+        if (!el) return;
+        let size = parseFloat(getComputedStyle(el).fontSize);
+        while (crowded() && size > floor) {
+            size = Math.max(floor, size - 2);
+            el.style.fontSize = size + "px";
+        }
+    };
+    shrink(headline, 40);
+    shrink(supporting, 18);
+    shrink(text.querySelector(".stat-value"), 64);
+    shrink(headline, 30);
+    if (crowded() && supporting) supporting.remove();
+}
+"""
+
+
 def _shoot(browser, doc: str, size: CardSize = DEFAULT_SIZE) -> bytes:
     page = browser.new_page(
         viewport={"width": size.width, "height": size.height},
@@ -959,6 +1044,7 @@ def _shoot(browser, doc: str, size: CardSize = DEFAULT_SIZE) -> bytes:
         except Exception:
             pass
         page.wait_for_timeout(120)
+        page.evaluate(_FIT_CARD)
         return page.screenshot(type="png", full_page=False)
     finally:
         page.close()
