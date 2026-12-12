@@ -75,6 +75,11 @@ def test_same_metadata_distinct_rendered_messages(tmp_path, monkeypatch):
             assert (story.title, story.subtitle, story.cta_text) == (title, support, action)
             assert story.blueprint["template_type"] == intent
             spec = build_spec(state, capture, BrandResult(brand_name="North Coast"), story)
+            if intent == "product":
+                # The only CSS action colour is nearly identical to the panel.
+                # Borrow orange from the print instead of drawing a grey button.
+                accent = spec.colors["accent_color"]
+                assert int(accent[1:3], 16) > 210 and int(accent[5:], 16) < 65
             png, rendered = renderer.render_premium_card_detailed(**spec.render_kwargs())
             (tmp_path / f"{intent}.png").write_bytes(png)
             assert rendered == layout

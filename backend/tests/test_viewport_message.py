@@ -85,3 +85,22 @@ def test_reasoning_cache_tracks_visible_copy_even_with_identical_html_and_pixels
                                 ]}})
         assert stage.run_reasoning(state, capture).title == title
     assert calls == ["Winter climbing classes", "Summer paddling classes"]
+
+
+def test_rendered_edition_and_local_price_survive_shorter_catalog_name():
+    facts = facts_for()
+    facts.pop("viewport")
+    facts = align_facts(facts, {
+        "headline": "Falcon 24 – Arctic edition", "description": "Lightweight steel frame.",
+        "confidence": .89, "price": "899 kr.", "has_prices": True,
+        "cta": "", "intent": "landing",
+    })
+    result = reconcile(ReasoningResult(source="template", title="Shop"), facts)
+    assert result.title == "Falcon 24 – Arctic edition"
+    assert result.subtitle == "899 kr. · Lightweight steel frame."
+    assert "175" not in json.dumps(facts)
+
+
+def test_replace_duplicate_deck_with_supporting_detail():
+    result = reconcile(ReasoningResult(title="Falcon 24", subtitle="FALCON 24!"), facts_for())
+    assert result.subtitle == "175 EUR · A steel frame for mountain trails."

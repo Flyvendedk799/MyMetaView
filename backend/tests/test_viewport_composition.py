@@ -12,7 +12,7 @@ from backend.services.preview.stages import BrandResult, CaptureResult, Pipeline
 from backend.services.premium_card_renderer import _build_html
 
 
-def compose(intent, *, layout="auto", confidence=.9, blank=False, image=True):
+def compose(intent, *, layout="auto", confidence=.9, blank=False, image=True, colors=None):
     url = "https://example.org"
     config = SimpleNamespace(brand_settings={"preview_layout": layout}, progress_callback=None)
     state = PipelineState(url=url, config=config, trace=JobTrace(url=url), budget=StageBudget(total_s=120))
@@ -28,7 +28,7 @@ def compose(intent, *, layout="auto", confidence=.9, blank=False, image=True):
             "image": {"x": 0, "y": 50, "width": 300, "height": 300} if image else {},
         },
     })
-    return build_spec(state, capture, BrandResult(), ReasoningResult(title="Wool blanket"))
+    return build_spec(state, capture, BrandResult(colors=colors or {}), ReasoningResult(title="Wool blanket"))
 
 
 @pytest.mark.parametrize("intent, layout", [("profile", "profile"), ("product", "product"), ("landing", "split"), ("article", "split"), ("documentation", "split")])
@@ -76,3 +76,8 @@ def test_secondary_copy_meets_contrast_on_brand_panels(panel):
     ink = _text_on(panel)
     assert _contrast(ink, panel) >= 4.5
     assert _contrast(_legible_tint("#899ABC", panel, ink), panel) >= 4.5
+
+def test_subject_colour_never_overrides_configured_brand():
+    brand = {"primary_color": "#102030", "accent_color": "#FFCC00"}
+    assert compose("product", colors=brand).colors == brand
+    assert compose("product").colors["accent_color"] == "#FF0000"

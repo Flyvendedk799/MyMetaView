@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-import math
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
 from backend.services.preview.assets.focal import crop_focus
+from backend.services.preview.extraction.viewport import image_box as _image_box
 from backend.services.preview.assets.logo import (
     apply_contrast_fix_to_spec,
     logo_is_usable,
@@ -177,36 +177,6 @@ def apply_card_preferences(
     return composition, changed
 
 
-def _image_box(viewport: dict, image: dict) -> Optional[dict]:
-    """Clip CSS coordinates before converting to scale-independent fractions."""
-    try:
-        w, h = float(viewport["width"]), float(viewport["height"])
-        x, y, iw, ih = (float(image[k]) for k in ("x", "y", "width", "height"))
-    except (TypeError, KeyError, ValueError, OverflowError):
-        return None
-    if not all(map(math.isfinite, (w, h, x, y, iw, ih))) or min(w, h, iw, ih) <= 0:
-        return None
-    left, top = max(x, 0), max(y, 0)
-    width, height = min(w, x + iw) - left, min(h, y + ih) - top
-    # Avoid slivers, banners and partially scrolled subjects.
-    if min(width, height) < 100 or width * height < 0.55 * iw * ih:
-        return None
-    if not 0.35 <= width / height <= 3.5:
-        return None
-    # A full-bleed background often has the headline and controls painted
-    # over it. Never repeat those pixels alongside the same headline.
-    for el in viewport.get("elements") or []:
-        if not isinstance(el, dict) or not el.get("text") or el.get("role") in ("img", "image"):
-            continue
-        try:
-            ex, ey, ew, eh = (float(el[k]) for k in ("x", "y", "width", "height"))
-        except (TypeError, KeyError, ValueError, OverflowError):
-            continue
-        if left <= ex + ew / 2 <= left + width and top <= ey + eh / 2 <= top + height:
-            return None
-    return {"x": left / w, "y": top / h, "width": width / w, "height": height / h}
-
-
 def _direct_from_viewport(composition: dict, capture: CaptureResult, reasoning: ReasoningResult) -> None:
     """Use the page's visual hierarchy before explicit customer direction."""
     data = capture.dom_data or {}
@@ -237,6 +207,7 @@ def resolve_visual(
     state: PipelineState,
     capture: CaptureResult,
     composition: Dict[str, Any],
+    colors: Optional[Dict[str, str]] = None,
 ) -> Optional[str]:
     """The hero crop, if the director asked for one and it survives QA.
 
@@ -259,6 +230,13 @@ def resolve_visual(
     focus = composition.get("visual_focus")
     result = crop_focus(capture.screenshot_bytes, focus)
     if result.accepted:
+        if result.accent and colors is not None and composition.get("measured_subject"):
+            from backend.services.premium_card_renderer import _contrast
+
+            panel = _panel_hex(colors, composition.get("panel_color_role", "primary"))
+            current = colors.get("accent_color")
+            if (not current or _contrast(current, panel) < 3) and _contrast(result.accent, panel) >= 3:
+                colors["accent_color"] = result.accent
         state.trace.degrade(
             Degradation.COMPOSITION_FOCAL_CROP_OK, Stage.COMPOSITION,
             detail=result.reason,
@@ -295,7 +273,10 @@ def build_spec(
         if not colors.get(key) and blueprint_colors.get(key):
             colors[key] = blueprint_colors[key]
 
-    visual_uri = resolve_visual(state, capture, composition)
+    # Preserve the customer's palette and the art director's choices. When
+    # only DOM colours exist, the button often matches the panel almost exactly.
+    allow_subject_accent = not brand.colors and not blueprint_colors.get("accent_color")
+    visual_uri = resolve_visual(state, capture, composition, colors if allow_subject_accent else None)
     if composition.get("use_visual") and not visual_uri:
         composition["use_visual"] = False
         composition["visual_source"] = "none"

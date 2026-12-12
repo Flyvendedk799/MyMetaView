@@ -70,3 +70,45 @@ def test_bounds_evidence_and_recognizes_nonsemantic_hero(page):
     assert elements[1]["src"] == "https://example.invalid/hero.png"
     assert elements[2]["fontSize"] == 38
     assert elements[3]["role"] == "h1"
+
+
+def test_component_headline_keeps_all_words_together(page):
+    from backend.services.preview.extraction.viewport import infer_viewport
+
+    page.set_content("""
+        <main>
+          <div style="font:700 56px sans-serif"><span>Discover</span> <em>the</em> <span>fjords</span></div>
+          <p>Five days in a sea kayak.</p>
+          <button>Book now</button>
+        </main>""")
+    viewport = _extract_scientific_dom(page)["viewport"]
+    result = infer_viewport(viewport)
+    assert result["headline"] == "Discover the fjords"
+    assert result["confidence"] >= .65
+    assert result["evidence"]["candidates"] == 1
+    assert result["cta"] == "Book now"
+
+
+def test_long_copy_fits_every_card_shape_after_fonts_load(page):
+    from backend.services import premium_card_renderer as renderer
+
+    # A local data URI exercises panel and avatar layouts without HTTP.
+    image = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='450' height='400'%3E%3C/svg%3E"
+    for size in renderer.CARD_SIZES.values():
+        page.set_viewport_size({"width": size.width, "height": size.height})
+        for layout in ("product", "split", "profile", "editorial", "typographic"):
+            page.set_content(renderer._build_html(
+                title="Hand-sewn wool blankets for your next adventure in the great outdoors",
+                subtitle="Warm enough for cold evenings and light enough to bring along for every trip into the mountains.",
+                url_label="north.test", brand_name="North Coast", panel="#143747",
+                accent="#FFAAAA", ink="#FFFFFF", logo_data_uri=None, visual_data_uri=image,
+                layout=layout, mood="calm", size=size, image_first=True, measured_subject=True,
+                page_intent="booking", cta_text="Book a tour",
+            ))
+            page.evaluate("document.fonts.ready")
+            page.evaluate(renderer._FIT_CARD)
+            assert page.evaluate("""() => {
+                const text = document.querySelector('.text');
+                return !!text.querySelector('.subtitle,.deck') &&
+                       text.scrollHeight <= text.clientHeight && text.scrollWidth <= text.clientWidth;
+            }"""), (size.key, layout)

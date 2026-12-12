@@ -42,6 +42,7 @@ class FocalCropResult:
     saliency: float = 0.0
     baseline: float = 0.0
     reason: str = ""
+    accent: Optional[str] = None
 
     @property
     def ratio(self) -> float:
@@ -132,6 +133,19 @@ def _normalize_box(
     return (x0, y0, x1, y1)
 
 
+def _subject_accent(crop) -> Optional[str]:
+    """Find a recurring saturated colour without amplifying a stray pixel."""
+    from PIL import Image
+
+    sample = crop.resize((48, 48), Image.Resampling.BOX).quantize(colors=12).convert("RGB")
+    candidates = []
+    for count, rgb in sample.getcolors() or []:
+        chroma = max(rgb) - min(rgb)
+        if count >= 48 and chroma >= 65 and max(rgb) >= 135:
+            candidates.append((chroma * count ** .5, rgb))
+    return "#%02X%02X%02X" % max(candidates)[1] if candidates else None
+
+
 def crop_focus(
     screenshot_bytes: Optional[bytes],
     focus: Optional[Dict[str, Any]],
@@ -193,6 +207,7 @@ def crop_focus(
     return FocalCropResult(
         data_uri="data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(),
         accepted=True,
+        accent=_subject_accent(crop),
         saliency=saliency,
         baseline=baseline,
         reason=f"crop saliency {saliency:.4f} vs page {baseline:.4f}",

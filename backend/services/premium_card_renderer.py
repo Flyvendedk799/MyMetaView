@@ -299,11 +299,11 @@ def _text_on(bg_hex: str) -> str:
     return "#000000"
 
 
-def _legible_tint(color: str, panel: str, ink: str) -> str:
+def _legible_tint(color: str, panel: str, ink: str, minimum: float = 4.5) -> str:
     """Move secondary copy toward the headline ink only as far as needed."""
     for step in range(10):
         candidate = _mix(color, ink, step / 10)
-        if _contrast(candidate, panel) >= 4.5:
+        if _contrast(candidate, panel) >= minimum:
             return candidate
     return ink
 
@@ -453,8 +453,9 @@ ${font_head}
     color:${ink}; max-width:${headline_mw};
     /* Latin tracking is negative for optical tightness; CJK and Arabic are
        drawn to their own metrics and negative tracking collides the glyphs. */
-    overflow-wrap:break-word; word-break:${word_break};
+    text-wrap:balance; overflow-wrap:break-word; word-break:${word_break};
   }
+  .subtitle, .deck { text-wrap:pretty; }
   .accent-bar { width:64px; height:5px; border-radius:3px; background:${accent}; flex:none; }
   .subtitle {
     font-size:${sub_sz}px; line-height:1.4; color:${dim}; max-width:${subtitle_mw};
@@ -806,7 +807,7 @@ def _build_html(
         # Negative tracking is an optical correction for Latin display type. CJK
         # and Arabic glyphs are drawn to their own metrics and tightening them
         # collides strokes, so those scripts get none.
-        headline_tracking="0" if (rtl or _has_wide_script(title)) else "-0.025em",
+        headline_tracking="0" if (rtl or _has_wide_script(title)) else "-0.012em",
         # Only break inside a word when there is nowhere else to break: a long
         # German compound is one token wider than the column.
         word_break="break-word" if em_width(_longest_token(title)) > 14 else "normal",
@@ -891,9 +892,9 @@ def render_premium_card_detailed(
 
     panel = _panel_color(colors, composition.get("panel_color_role", "primary"))
     ink = _text_on(panel)
-    # If the accent has poor contrast on the panel, nudge it toward legible.
-    if abs(_luminance(accent) - _luminance(panel)) < 0.12:
-        accent = _mix(accent, ink, 0.35)
+    # Preserve the source hue while making the action distinguishable
+    # even when the page uses almost the same colour for heading and button.
+    accent = _legible_tint(accent, panel, ink, minimum=3)
 
     # `use_visual` is the director's intent; the crop actually existing is the
     # fact. Only both together count as having a visual.

@@ -6,6 +6,7 @@ from competitors, not a calibrated probability. Never author or translate copy.
 import math
 import re
 from statistics import median
+from typing import Optional
 
 from .validators import is_low_information_hook
 
@@ -19,18 +20,18 @@ _NOISE = re.compile(
 # offers and "from" qualifiers cannot be safely shortened to one amount.
 _PRICE = re.compile(r"(?:[$€£¥]\s*\d[\d., ]*|\d[\d., ]*\s*(?:[$€£¥]|kr\.?|EUR|DKK|NOK|SEK|GBP|USD))", re.I)
 _ACTION = {
-    "product": r"add to (?:cart|bag|basket)|buy now|pre.?order|læg i kurv|køb nu",
-    "event": r"tickets?|rsvp|register for (?:the )?event|billetter",
-    "booking": r"book|reserve|schedule|check availability|bestil tid",
+    "product": r"add to (?:cart|bag|basket)|buy now|pre.?order|læg i (?:indkøbs)?kurv|legg i handlekurv|køb nu|kjøp nå",
+    "event": r"tickets?|rsvp|register for (?:the )?event|billetter|tilmeld dig",
+    "booking": r"book(?: now| a| your| an| online|$)|reserve|schedule|check availability|bestil tid|book tid|reserver|bestil bord",
     "signup": r"sign up|get started|start (?:for free|.*trial)|create account|try free",
     "contact": r"contact|enquire|get (?:a quote|in touch)|kontakt",
-    "article": r"read (?:the )?(?:full )?(?:article|story|report)",
+    "article": r"read (?:the )?(?:full )?(?:article|story|report)|læs artiklen|les artikkelen",
     "documentation": r"view docs|read the docs|api reference",
 }
 _TOPIC = {
-    "pricing": r"pricing|plans and prices|choose (?:a|your) plan|priser",
+    "pricing": r"pricing|plans and prices|choose (?:a|your) plan|priser|abonnementer",
     "documentation": r"documentation|api reference|quickstart|installation guide",
-    "event": r"conference|webinar|summit|festival",
+    "event": r"conference|webinar|summit|festival|konference|konferanse",
     "profile": r"about me|my portfolio",
     "article": r"by .+ ·|\d+ min read",
 }
@@ -118,7 +119,9 @@ def _score(el, body, height):
         return {}
     if not 3 <= len(text) <= 160 or not any(c.isalpha() for c in text):
         return {}
-    if is_low_information_hook(text) and (len(text) >= 6 or text.isascii()):
+    # Short model names (e.g. X100) can be the whole product heading.
+    model = any(c.isdigit() for c in text) and role in ("h1", "h2")
+    if not model and is_low_information_hook(text) and (len(text) >= 6 or text.isascii()):
         return {}
     heading = role in ("h1", "h2", "h3", "heading")
     if not heading and el["size"] < body * 1.45:
@@ -131,6 +134,36 @@ def _score(el, body, height):
         "contrast": .08 * min(1, (el["contrast"] or 4.5) / 7),
         "specificity": .14 * min(1, len(set(text.casefold())) / 13),
     }
+
+
+def image_box(viewport: dict, image: dict) -> Optional[dict]:
+    """Clip CSS coordinates before converting to scale-independent fractions."""
+    try:
+        w, h = float(viewport["width"]), float(viewport["height"])
+        x, y, iw, ih = (float(image[k]) for k in ("x", "y", "width", "height"))
+    except (TypeError, KeyError, ValueError, OverflowError):
+        return None
+    if not all(map(math.isfinite, (w, h, x, y, iw, ih))) or min(w, h, iw, ih) <= 0:
+        return None
+    left, top = max(x, 0), max(y, 0)
+    width, height = min(w, x + iw) - left, min(h, y + ih) - top
+    # Avoid slivers, banners and partially scrolled subjects.
+    if min(width, height) < 100 or width * height < 0.55 * iw * ih:
+        return None
+    if not 0.35 <= width / height <= 3.5:
+        return None
+    # A full-bleed background often has the headline and controls painted
+    # over it. Never repeat those pixels alongside the same headline.
+    for el in viewport.get("elements") or []:
+        if not isinstance(el, dict) or not el.get("text") or el.get("role") in ("img", "image"):
+            continue
+        try:
+            ex, ey, ew, eh = (float(el[k]) for k in ("x", "y", "width", "height"))
+        except (TypeError, KeyError, ValueError, OverflowError):
+            continue
+        if left <= ex + ew / 2 <= left + width and top <= ey + eh / 2 <= top + height:
+            return None
+    return {"x": left / w, "y": top / h, "width": width / w, "height": height / h}
 
 
 def infer_viewport(viewport: dict) -> dict:
@@ -162,7 +195,7 @@ def infer_viewport(viewport: dict) -> dict:
 
     for el in elements:
         role, text = el["role"], el["text"]
-        if el is hero or text.casefold() == title.casefold():
+        if el is hero or el["raw"].get("removed") or text.casefold() == title.casefold():
             continue
         # Distance between rectangles, normalized for mobile and desktop.
         dx = max(0, hero["x"] - el["x"] - el["w"], el["x"] - hero["x"] - hero["w"]) / width
@@ -173,7 +206,7 @@ def infer_viewport(viewport: dict) -> dict:
             continue
         if role == "img":
             area = min(width, el["w"]) * min(height, el["h"]) / (width * height)
-            if area >= .035 and min(el["w"], el["h"]) >= 70 and not re.search(
+            if area >= .035 and image_box(viewport, el["raw"]) and not re.search(
                     r"\b(?:logo|icon|avatar)\b", str(el["raw"].get("alt")), re.I):
                 consider("image", el["raw"], math.sqrt(area) * el["visibility"] - gap - dx)
         elif el["y"] >= hero["y"] and dx <= .08:
@@ -185,7 +218,7 @@ def infer_viewport(viewport: dict) -> dict:
                 rank = (.2 + .25 * bool(_intent(text, _ACTION)) + .15 * (role == "button")
                         + .25 * area + .15 * emphasis - gap - dx)
                 consider("cta", el, rank)
-            elif gap <= .22 and not el["raw"].get("removed") and _PRICE.fullmatch(text):
+            elif gap <= .22 and _PRICE.fullmatch(text):
                 consider("price", text, 1 - gap - dx)
             elif role in ("p", "span", "div", "h2", "h3") and 15 <= len(text) <= 400 and gap <= .22:
                 if text.casefold() not in title.casefold() and title.casefold() not in text.casefold():
@@ -196,7 +229,7 @@ def infer_viewport(viewport: dict) -> dict:
     intent = (_intent(title, _TOPIC) or _intent(cta, _ACTION)
               or ("article" if hero["raw"].get("region") == "article" else "landing"))
     prices = {e["text"] for e in elements if _PRICE.fullmatch(e["text"])}
-    price = best.get("price", (0, ""))[1] if intent == "product" and len(prices) == 1 else ""
+    price = best.get("price", (0, ""))[1] if len(prices) == 1 else ""
     return {
         "palette": _palette(hero["raw"], action.get("raw", {})),
         "price": price, "has_prices": bool(prices),

@@ -569,12 +569,17 @@ def _extract_scientific_dom(page: Page) -> Dict[str, Any]:
             }
             return null;
         };
+        const phrases = new WeakSet();
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
         // Keep both layout work and serialized evidence bounded on long feeds.
         for (let count = 0; count < 4000 && elements.length < 96; count++) {
             const el = walker.nextNode();
             if (!el) break;
             if (!(el instanceof HTMLElement || el instanceof SVGSVGElement)) continue;
+            if (phrases.has(el.parentElement)) {
+                phrases.add(el);
+                continue;
+            }
             const {x, y, width: w, height: h} = el.getBoundingClientRect();
             const left = Math.max(0, x), right = Math.min(width, x + w);
             const top = Math.max(0, y), bottom = Math.min(height, y + h);
@@ -628,12 +633,22 @@ def _extract_scientific_dom(page: Page) -> Dict[str, Any]:
             // prominent plain divs and spans in component-based sites.
             if (!action && !heading && !el.matches('h1,h2,h3,h4,h5,h6,p') &&
                 el.parentElement?.closest(semantic)) continue;
-            if (!submit && !el.matches(semantic) &&
+            // Component libraries often split one headline into separately
+            // styled words. Group inline fragments without merging controls,
+            // separate cards or a supporting paragraph into the headline.
+            const phrase = tagName === 'div' && measurement.fontSize >= 26 &&
+                el.childElementCount > 0 && el.childElementCount <= 24 &&
+                Array.from(el.children).every(child =>
+                    child.matches('span,b,strong,em,i,br,mark') &&
+                    !child.matches(semantic) && !child.querySelector(semantic) &&
+                    (child.matches('br') || parseFloat(getComputedStyle(child).fontSize) >= measurement.fontSize * .8));
+            if (!phrase && !submit && !el.matches(semantic) &&
                 (!el.matches('span,div,strong,small,li,label,blockquote,figcaption') ||
                  !Array.from(el.childNodes).some(n => n.nodeType === 3 && n.nodeValue.trim()))) continue;
             if (el.matches('a') && el.querySelector('h1,h2,h3,p,[role="heading"]')) continue;
             const text = clean(submit ? el.value : el.innerText);
             if (!text || measurement.fontSize < 6) continue;
+            if (phrase) phrases.add(el);
             const role = action ? 'button' : heading ? (el.getAttribute('aria-level') === '1' ? 'h1' : 'h2')
                 : el.matches('[role="link"]') ? 'a' : tagName;
             const removed = !!el.closest('s,del') || style.textDecorationLine.includes('line-through');

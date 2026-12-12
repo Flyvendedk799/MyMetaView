@@ -65,7 +65,7 @@ def align_facts(facts: dict, signal: dict) -> dict:
                      "description": signal["description"]}
     # Keep raw DOM nodes and image URLs out of the model context.
     summary = {k: signal[k] for k in ("headline", "description", "cta", "intent", "confidence")}
-    if signal.get("price"):
+    if signal.get("price") and signal["intent"] == "product":
         summary["price"] = signal["price"]
     return {"viewport": summary, **facts}
 
@@ -80,7 +80,8 @@ def reconcile(result: ReasoningResult, facts: dict[str, Any]) -> ReasoningResult
     entity = facts["title"] if facts["fields"] else ""
     if not (headline or entity):
         return result
-    subject = entity or headline
+    # Structured names often omit a visible edition, colour or model suffix.
+    subject = headline if measured else entity
     detail = (signal.get("price") if measured else "") or (_entity_detail(facts) if entity else "")
     support = (signal.get("description") if measured else "") or (
         facts["description"] if entity else ""
@@ -103,6 +104,8 @@ def reconcile(result: ReasoningResult, facts: dict[str, Any]) -> ReasoningResult
         result.subtitle = None
     if support and (fallback or repair or not result.description):
         result.description = _clip(support, 400)
+    if result.subtitle and _words(result.subtitle) == _words(result.title):
+        result.subtitle = None
     if not result.subtitle:
         parts = [detail] if detail else []
         if support and _words(support) != _words(subject):

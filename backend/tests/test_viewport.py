@@ -69,3 +69,22 @@ def test_palette_comes_from_subject_and_winning_action():
     result = analyze(node("h1", "Trail bike model 24", color="rgb(20, 55, 71)"),
                      node("button", "Add to basket", y=260, backgroundColor="rgb(217, 96, 42)"))
     assert result["palette"] == {"primary_color": "#143747", "accent_color": "#D9602A"}
+
+
+def test_text_covered_backdrop_does_not_displace_clean_product_photo():
+    photo = node("img", "", x=640, height=440, alt="Camera")
+    result = analyze(node("img", "", x=0, y=0, width=1200, height=700),
+                     node("h1", "X100"), photo, node("button", "Legg i handlekurv", y=260))
+    assert result["intent"] == "product"
+    assert result["headline"] == "X100"
+    assert result["image"] == photo
+
+
+def test_local_action_meaning_and_removed_copy():
+    result = analyze(node("h1", "Kajaktur i havnen"),
+                     node("p", "Tilbuddet er udløbet", y=208, size=17, removed=True),
+                     node("button", "Bestil tid", y=260))
+    assert result["intent"] == "booking"
+    assert not result["description"]
+    assert analyze(node("h1", "The winter collection"),
+                   node("a", "Download our book guide", y=260))["intent"] == "landing"
